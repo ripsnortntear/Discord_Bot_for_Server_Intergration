@@ -33,7 +33,7 @@ const client = new Client({
 client.once("ready", () => console.log(`Logged in as ${client.user.tag}!`));
 
 // Function to execute a command on the remote server via SSH
-async function executeSSHCommand(command, message) {
+async function executeSSHCommand(command, message, stdinData) {
     const conn = new SSHClient(); // Create a new SSH client
     try {
         // Connect to the server using SSH
@@ -41,7 +41,7 @@ async function executeSSHCommand(command, message) {
             conn.on("ready", resolve).on("error", reject).connect({
                 host: SERVER_ADDR,
                 password: SSH_PASSWORD,
-                port: SSH_PORT,
+                port: Number(SSH_PORT) || 22,
                 username: SSH_USER
             });
         });
@@ -58,20 +58,35 @@ async function executeSSHCommand(command, message) {
         });
 
         let output = ""; // Variable to store command output
+        let errorOutput = ""; // Variable to store stderr output
         // Collect data from the command output stream
         stream.on("data", function (data) {
             output += data; // Append data to output
         });
 
-        // Handle any errors from the command execution
+        // Collect any errors from the command execution without unhandled rejections
         stream.stderr.on("data", function (data) {
-            message.reply("Error: " + data); // Reply with error message
+            errorOutput += data;
         });
+
+        // Write optional stdin (e.g. sudo password) directly to the stream
+        // to avoid shell interpolation and command-line leakage
+        if (stdinData !== undefined) {
+            stream.write(stdinData);
+            stream.end();
+        }
 
         // Wait for the stream to close before proceeding
         await new Promise((resolve) => stream.on("close", resolve));
+
+        const combinedOutput = (output || errorOutput || "(no output)").trim();
+        const maxLength = 1990; // Leave room for Discord markdown code block wrapper
+        const truncated = combinedOutput.length > maxLength
+            ? `${combinedOutput.slice(0, maxLength - 15)}\n...[truncated]`
+            : combinedOutput;
+
         // Send the command output back to the Discord channel
-        await message.channel.send(`\`\`\`\n${output}\n\`\`\``);
+        await message.channel.send(`\`\`\`\n${truncated}\n\`\`\``);
     } catch (error) {
         console.error("SSH execution error:", error); // Log any errors
         await message.reply("Error executing command."); // Notify user of error
@@ -92,19 +107,23 @@ async function handleServerAction(message, action) {
         );
     }
 
+    if (!SUDO_COMMAND_PASSWORD) {
+        return await message.reply("Sudo password is not configured.");
+    }
+
     let command; // Variable to hold the command to execute
     // Determine the command based on the action
     if (action === "restart") {
-        // Command to restart the server
-        command = `echo "${SUDO_COMMAND_PASSWORD}" | sudo -S reboot`;
+        // Command to restart the server (password passed via stdin)
+        command = "sudo -S -p '' reboot";
     } else if (action === "shutdown") {
-         // Command to shut down the server
-        command = `echo "${SUDO_COMMAND_PASSWORD}" | sudo -S shutdown now`;
+        // Command to shut down the server (password passed via stdin)
+        command = "sudo -S -p '' shutdown now";
     } else {
         return await message.reply("Invalid action."); // Handle invalid action
     }
 
-    await executeSSHCommand(command, message); // Execute the command
+    await executeSSHCommand(command, message, `${SUDO_COMMAND_PASSWORD}\n`); // Execute the command
 }
 
 // Function to handle member actions (kick/ban)
@@ -126,8 +145,10 @@ async function handleMemberAction(message, action) {
         return message.reply(`You need to mention a user to ${action}!`);
     }
 
-    // Get the target member
-    const targetMember = message.guild.members.cache.get(user.id);
+    // Get the target member (fetch fallback for uncached members)
+    const targetMember =
+        message.guild.members.cache.get(user.id) ||
+        (await message.guild.members.fetch(user.id).catch(() => null));
     if (!targetMember) {
          // Handle user not found
         return message.reply("That user isn't in this guild!");
@@ -140,8 +161,9 @@ async function handleMemberAction(message, action) {
             `requested by ${message.author.tag}`
         );
 
-         // Notify success
-        await message.channel.send(`${user.tag} has been ${action}ed.`);
+        const pastTense = action === "ban" ? "banned" : `${action}ed`;
+        // Notify success
+        await message.channel.send(`${user.tag} has been ${pastTense}.`);
     } catch (err) {
         console.error(err); // Log any errors
          // Notify user of failure
@@ -237,13 +259,13 @@ const commands = {
 
 // Listen for messages in the Discord channel
 client.on("messageCreate", async function (message) {
-    if (message.author.bot) {
-        return; // Exit the function if the author is a bot
+    if (message.author.bot || !message.guild || !message.member) {
+        return; // Ignore bots and direct messages outside a guild
     }
 
-     // Split the message into command and arguments
-    const args = message.content.split(" ");
-     // Get the command and convert to lowercase
+    // Split the message into command and arguments
+    const args = message.content.trim().split(/\s+/);
+    // Get the command and convert to lowercase
     const command = args.shift().toLowerCase();
 
     // Execute the corresponding command function based on the command
@@ -255,7 +277,7 @@ client.on("messageCreate", async function (message) {
         await commands.kick(message, args);
     } else if (command === "!ban") {
         await commands.ban(message, args);
-    } else if (command === "!deleteChannel") {
+    } else if (command === "!deletechannel") {
         await commands.deleteChannel(message);
     } else if (command === "!metrics") {
         await commands.metrics(message);

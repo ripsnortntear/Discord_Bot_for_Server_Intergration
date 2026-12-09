@@ -14,7 +14,7 @@
     "lint": "eslint src/**/*.ts",
     "lint:fix": "eslint src/**/*.ts --fix",
     "format": "prettier --write src/**/*.ts",
-    "clean": "rimraf dist",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
     "prebuild": "npm run clean",
     "deploy": "npm run build && npm start",
     "docker:build": "docker build -t discord-ssh-bot .",
@@ -105,13 +105,13 @@
     "diff@^4.0.0": "^4.0.4"
   },
   "engines": {
-    "node": ">=18.0.0 <21.0.0"
+    "node": ">=18.0.0"
   },
   "files": [
     "dist/",
     "README.md",
     "package.json",
-    "LICENSE"
+    "LICENSE.md"
   ],
   "type": "commonjs"
 }
